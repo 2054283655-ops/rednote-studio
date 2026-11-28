@@ -4,6 +4,7 @@ import json
 import io
 import asyncio
 import hmac
+import hashlib
 import os
 import re
 import sqlite3
@@ -58,6 +59,14 @@ def api_base_url(configured_url: str | None = None) -> str:
 
 def openai_client(api_key: str) -> OpenAI:
     return OpenAI(api_key=api_key, base_url=api_base_url())
+
+
+def test_api_connection(api_key: str, model: str) -> None:
+    openai_client(api_key).chat.completions.create(
+        model=model,
+        messages=[{"role": "user", "content": "只回复 OK"}],
+        max_tokens=5,
+    )
 
 
 def require_shared_access() -> None:
@@ -710,31 +719,47 @@ def main() -> None:
     if "api_base_url" not in st.session_state:
         st.session_state.api_base_url = "https://api.openai.com/v1"
     if "api_model" not in st.session_state:
-        st.session_state.api_model = "gpt-4o-mini"
+        st.session_state.api_model = "gpt-6.2-sol"
     model = st.session_state.api_model
 
     with st.sidebar:
         st.markdown("# ✳ 内容工作台")
         st.caption("独立的选题、审核与排期流程")
-        api_key = st.text_input("API Key", type="password", value=st.session_state.api_key, help="仅保存在当前运行会话内，不写入工作台数据库。")
-        st.session_state.api_key = api_key
-        api_base_url = st.text_input(
-            "API 接口地址",
-            value=st.session_state.api_base_url,
-            key="api-base-url-input",
-            help="填写服务商 API 基础地址，例如 https://zwaca.cc/v1。文本生成使用标准 Chat Completions 接口。",
-        ).strip()
-        st.session_state.api_base_url = api_base_url
-        api_model = st.text_input(
-            "模型名称",
-            value=st.session_state.api_model,
-            key="api-model-input",
-            help="填写服务商文档或控制台列出的模型 ID。",
-        ).strip()
-        st.session_state.api_model = api_model
-        model = st.session_state.api_model or "gpt-4o-mini"
-        st.caption("接口设置和 API Key 仅保存在当前运行会话。")
-        st.caption(f"文本模型　{model}")
+        with st.expander("AI 接口设置", expanded=True):
+            api_key = st.text_input("API Key", type="password", value=st.session_state.api_key, help="仅保存在当前会话，不会写入草稿或仓库。")
+            st.session_state.api_key = api_key
+            api_base_url = st.text_input(
+                "API 接口地址",
+                value=st.session_state.api_base_url,
+                key="api-base-url-input",
+                help="填写服务商提供的 API 基础地址，例如 https://zwaca.cc/v1。",
+            ).strip()
+            st.session_state.api_base_url = api_base_url
+            api_model = st.text_input(
+                "模型名称",
+                value=st.session_state.api_model,
+                key="api-model-input",
+                help="填写中转站控制台列出的模型 ID。",
+            ).strip()
+            st.session_state.api_model = api_model
+            model = st.session_state.api_model or "gpt-6.2-sol"
+            api_signature = hashlib.sha256(f"{api_key}\n{api_base_url}\n{model}".encode("utf-8")).hexdigest()
+            if st.button("测试 AI 连接", key="test-ai-connection", use_container_width=True, disabled=not bool(api_key.strip() and model)):
+                try:
+                    with st.spinner("正在验证模型和 API 地址…"):
+                        test_api_connection(api_key.strip(), model)
+                    st.session_state.api_connection_signature = api_signature
+                    st.success("连接成功，可以生成内容。")
+                except Exception as error:
+                    st.session_state.api_connection_signature = ""
+                    st.error(f"连接失败：{safe_error_message(error)}")
+            if not api_key.strip():
+                st.caption("先粘贴 API Key，再点“测试 AI 连接”。")
+            elif st.session_state.get("api_connection_signature") != api_signature:
+                st.caption("请先测试连接，生成内容会使用上面的模型设置。")
+            else:
+                st.caption("连接已验证。修改 Key、接口地址或模型后需要重新测试。")
+            st.caption(f"当前模型：{model}")
         st.divider()
         st.markdown("**小红书账号**")
         st.write(profile["account_name"])
@@ -787,10 +812,11 @@ def main() -> None:
     scheduled_rows = [row for row in posts if row["status"] == "scheduled"]
     st.markdown('<div class="eyebrow">REDNOTE OPERATIONS</div>', unsafe_allow_html=True)
     st.title("画室小红书运营工作台")
-    st.markdown('<p class="lede">把账号要求固定下来，按计划产出笔记，逐篇审核并整理发布日历。</p>', unsafe_allow_html=True)
+    st.markdown('<p class="lede">生成画室内容、策划活动、审核草稿并整理发布计划。</p>', unsafe_allow_html=True)
+    st.info("开始使用：左侧填写 API Key 并测试连接 → 在「生成内容」或「活动策划」起草 → 到「审核与草稿」检查并安排发布。")
 
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("本机草稿", len(posts))
+    m1.metric("笔记总数", len(posts))
     m2.metric("待审核", pending_count)
     m3.metric("已排期", len(scheduled_rows))
     m4.metric("今天新增", today_count)
@@ -825,7 +851,7 @@ def main() -> None:
             for row in posts[:4]:
                 st.markdown(f"{status_badge(row['status'])}　**{row['title'] or row['topic']}**　<span style='color:#706a61'>{fmt_date(row['created_at'])}</span>", unsafe_allow_html=True)
         else:
-            st.caption("内容会保存在这台电脑的本地数据库中。")
+            st.caption("生成的笔记会显示在这里。")
 
     with tabs[1]:
         st.subheader("按账号要求生成一篇笔记")
@@ -849,7 +875,7 @@ def main() -> None:
             generate = st.form_submit_button("生成并加入待审核", type="primary", use_container_width=True)
         if generate:
             if not st.session_state.api_key.strip():
-                st.error("请先在左侧填写 OpenAI API Key。输入后会即时生效。")
+                st.error("请先在左侧填写 AI 服务的 API Key。")
             elif not topic.strip():
                 st.error("请先填写本篇主题，再生成笔记。")
             else:
@@ -876,6 +902,15 @@ def main() -> None:
         st.markdown("#### 生成本周内容计划")
         st.caption("围绕美术知识、画室作品和兴趣活动组合本周选题。作品分享素材与活动日期请在生成单篇草稿时补充。")
         plan_theme = st.text_input("本周重点", key="weekly-theme", placeholder="例如：水彩基础、学员作品过程、周末体验活动")
+        weekly_missing = []
+        if not st.session_state.api_key.strip():
+            weekly_missing.append("左侧 API Key")
+        if not profile["niche"].strip():
+            weekly_missing.append("账号定位")
+        if not plan_theme.strip():
+            weekly_missing.append("本周重点")
+        if weekly_missing:
+            st.caption("生成按钮启用前请填写：" + "、".join(weekly_missing) + "。")
         if st.button("生成本周草稿", disabled=not bool(st.session_state.api_key and profile["niche"] and plan_theme.strip()), use_container_width=True):
             weekdays = json.loads(profile["weekdays"])
             count = int(profile["cadence"])
@@ -894,15 +929,6 @@ def main() -> None:
                 st.rerun()
             except Exception as error:
                 st.error(f"本周草稿没有完成：{safe_error_message(error)}")
-        weekly_missing = []
-        if not st.session_state.api_key.strip():
-            weekly_missing.append("左侧 OpenAI API Key")
-        if not profile["niche"].strip():
-            weekly_missing.append("账号定位")
-        if not plan_theme.strip():
-            weekly_missing.append("本周重点")
-        if weekly_missing:
-            st.caption("生成本周草稿前还需填写：" + "、".join(weekly_missing) + "。")
 
     with tabs[2]:
         st.subheader("作品素材收件箱")
@@ -910,18 +936,34 @@ def main() -> None:
         if cloud_assets_enabled:
             st.caption("手动导入的图片保存在 Supabase 云端素材库。微信同步助手导入的图片会标记为待确认，请核对作品背景与公开展示授权。")
         else:
-            st.caption("把微信聊天里的图片先在电脑上另存，再上传到这里。当前图片保存在工作台运行目录，配置云端存储后可长期保存并自动同步。")
+            st.warning("云端素材库尚未配置。现在上传的图片保存在工作台运行目录，部署重启后可能丢失。")
+            with st.expander("如何开启云端图片同步"):
+                st.markdown("1. 创建 Supabase 项目。\n2. 在项目 SQL Editor 运行仓库里的 `supabase-storage-setup.sql`。\n3. 在 Streamlit 应用 Secrets 添加 `SUPABASE_URL` 和 `SUPABASE_SERVICE_ROLE_KEY`。\n4. 重启或重新部署工作台，再运行 Windows 图片同步助手。")
+                st.link_button("打开 Supabase", "https://supabase.com/dashboard/", use_container_width=True)
+            st.caption("自动同步助手只监视你选择的图片文件夹。微信图片需保存到该目录，群聊和微信缓存不会被直接读取。")
         with st.form("work-image-import"):
             incoming_images = st.file_uploader("导入作品图片", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True, key="work-inbox-uploader")
             image_context = st.text_area("作品说明", placeholder="作品媒材、创作主题、作者想法；请勿填写群聊昵称、头像或联系方式。", height=90)
-            image_permission = st.checkbox("我已确认作品作者（未成年人作品则包括监护人）同意公开展示")
-            import_button = st.form_submit_button("保存到云端作品素材库" if cloud_assets_enabled else "保存到本机作品素材库", type="primary", use_container_width=True, disabled=not bool(incoming_images))
+            image_permission = st.checkbox("我已确认作者及未成年人监护人同意公开展示")
+            import_button = st.form_submit_button("保存到云端作品素材库" if cloud_assets_enabled else "保存到本机作品素材库", type="primary", use_container_width=True)
         if import_button:
-            for incoming in incoming_images:
-                import_work_image(incoming, image_context.strip(), image_permission)
-            st.success(f"已保存 {len(incoming_images)} 张图片到{'云端' if cloud_assets_enabled else '本机'}素材收件箱。")
-            st.rerun()
-        assets = work_images()
+            if not incoming_images:
+                st.warning("请先选择至少一张图片。")
+            else:
+                try:
+                    for incoming in incoming_images:
+                        import_work_image(incoming, image_context.strip(), image_permission)
+                    st.success(f"已保存 {len(incoming_images)} 张图片到{'云端' if cloud_assets_enabled else '本机'}素材收件箱。")
+                    st.rerun()
+                except Exception as error:
+                    st.error(f"图片保存失败：{safe_error_message(error)}")
+        assets_failed = False
+        try:
+            assets = work_images()
+        except Exception as error:
+            assets = []
+            assets_failed = True
+            st.error(f"素材库读取失败。请检查 Supabase 地址、service role key 和网络连接。{safe_error_message(error)}")
         if assets:
             st.markdown("#### 最近导入")
             asset_columns = st.columns(min(3, len(assets)))
@@ -932,13 +974,16 @@ def main() -> None:
                     asset_id = asset.get("id") or asset.get("object_path", str(index))
                     with st.form(f"asset-review-{asset_id}"):
                         asset_context = st.text_area("作品说明", value=asset.get("context", ""), key=f"asset-context-{asset_id}", height=70)
-                        asset_permission = st.checkbox("已确认作者同意公开展示", value=bool(asset.get("permission_confirmed")), key=f"asset-permission-{asset_id}")
+                        asset_permission = st.checkbox("作者及未成年人监护人已同意公开展示", value=bool(asset.get("permission_confirmed")), key=f"asset-permission-{asset_id}")
                         asset_save = st.form_submit_button("保存确认")
                     if asset_save:
-                        save_asset_metadata(asset, asset_context.strip(), asset_permission)
-                        st.success("素材说明已更新。")
-                        st.rerun()
-        else:
+                        try:
+                            save_asset_metadata(asset, asset_context.strip(), asset_permission)
+                            st.success("素材说明已更新。")
+                            st.rerun()
+                        except Exception as error:
+                            st.error(f"素材信息保存失败：{safe_error_message(error)}")
+        elif not assets_failed:
             st.info("素材收件箱为空。上传保存到电脑的作品图片后，会显示在这里。")
 
     with tabs[3]:
@@ -947,18 +992,23 @@ def main() -> None:
         with st.form("activity-plan-request"):
             activity_theme = st.text_input("活动主题", placeholder="例如：周末水彩花卉体验 / 亲子黏土与绘画")
             activity_constraints = st.text_area("你已确定的条件（可选）", placeholder="日期范围、画室区域、面向人群、预算或收费方式、人数上限、可用材料。留空的信息由 AI 给出建议并标记待确认。", height=110)
-            plan_clicked = st.form_submit_button("AI 策划活动方案", type="primary", use_container_width=True, disabled=not bool(st.session_state.api_key and activity_theme.strip()))
+            plan_clicked = st.form_submit_button("AI 策划活动方案", type="primary", use_container_width=True)
         if plan_clicked:
-            try:
-                with st.spinner("正在构思活动主题、流程和物料…"):
-                    st.session_state.activity_plan = plan_art_event(
-                        st.session_state.api_key, model, profile, activity_theme.strip(), activity_constraints.strip()
-                    )
-                    st.session_state.activity_theme = activity_theme.strip()
-                    st.session_state.activity_constraints = activity_constraints.strip()
-                st.rerun()
-            except Exception as error:
-                st.error(f"活动方案没有生成：{safe_error_message(error)}")
+            if not st.session_state.api_key.strip():
+                st.warning("请先在左侧填写 API Key，并测试 AI 连接。")
+            elif not activity_theme.strip():
+                st.warning("请先填写活动主题。")
+            else:
+                try:
+                    with st.spinner("正在构思活动主题、流程和物料…"):
+                        st.session_state.activity_plan = plan_art_event(
+                            st.session_state.api_key, model, profile, activity_theme.strip(), activity_constraints.strip()
+                        )
+                        st.session_state.activity_theme = activity_theme.strip()
+                        st.session_state.activity_constraints = activity_constraints.strip()
+                    st.rerun()
+                except Exception as error:
+                    st.error(f"活动方案没有生成：{safe_error_message(error)}")
 
         if st.session_state.get("activity_plan"):
             plan = st.session_state.activity_plan
