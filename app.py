@@ -23,6 +23,7 @@ APP_DIR = Path(__file__).resolve().parent
 DB_PATH = APP_DIR / "studio.sqlite3"
 MEDIA_DIR = APP_DIR / "media"
 WECHAT_INBOX = MEDIA_DIR / "wechat_inbox"
+SUPABASE_BUCKET = "studio-assets"
 WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 STATUS_LABELS = {
     "needs_review": "待审核",
@@ -92,6 +93,62 @@ def db() -> sqlite3.Connection:
     return connection
 
 
+def supabase_config() -> dict | None:
+    try:
+        url = str(st.secrets.get("SUPABASE_URL", "")).strip().rstrip("/")
+        key = str(st.secrets.get("SUPABASE_SERVICE_ROLE_KEY", "")).strip()
+        bucket = str(st.secrets.get("SUPABASE_BUCKET", SUPABASE_BUCKET)).strip()
+    except Exception:
+        url = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+        key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+        bucket = os.environ.get("SUPABASE_BUCKET", SUPABASE_BUCKET).strip()
+    if not url or not key or not bucket:
+        return None
+    return {"url": url, "key": key, "bucket": bucket}
+
+
+def supabase_headers(config: dict, content_type: str = "application/json") -> dict:
+    return {
+        "apikey": config["key"],
+        "Authorization": f"Bearer {config['key']}",
+        "Content-Type": content_type,
+    }
+
+
+def supabase_object_url(config: dict, object_path: str) -> str:
+    from urllib.parse import quote
+
+    return f"{config['url']}/storage/v1/object/{config['bucket']}/{quote(object_path, safe='/')}"
+
+
+def upload_supabase_object(config: dict, object_path: str, content: bytes, content_type: str) -> None:
+    headers = supabase_headers(config, content_type)
+    headers["x-upsert"] = "true"
+    response = requests.post(supabase_object_url(config, object_path), headers=headers, data=content, timeout=60)
+    response.raise_for_status()
+
+
+def save_asset_metadata(asset: dict, context: str, permission_confirmed: bool) -> None:
+    config = supabase_config()
+    if config and asset.get("metadata_path"):
+        updated = {
+            key: value for key, value in asset.items()
+            if key not in {"image_url", "absolute_path", "metadata_file"}
+        }
+        updated.update({"context": context, "permission_confirmed": permission_confirmed})
+        upload_supabase_object(
+            config,
+            asset["metadata_path"],
+            json.dumps(updated, ensure_ascii=False, indent=2).encode("utf-8"),
+            "application/json",
+        )
+        return
+    updated = {**asset, "context": context, "permission_confirmed": permission_confirmed}
+    metadata_file = asset.get("metadata_file")
+    if metadata_file:
+        metadata_file.write_text(json.dumps(updated, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def initialize() -> None:
     with db() as connection:
         connection.execute(
@@ -157,25 +214,79 @@ def all_posts() -> list[sqlite3.Row]:
 
 
 def import_work_image(uploaded_file, context: str, permission_confirmed: bool) -> None:
-    WECHAT_INBOX.mkdir(parents=True, exist_ok=True)
     asset_id = uuid.uuid4().hex[:12]
     safe_name = Path(uploaded_file.name).name
-    image_path = WECHAT_INBOX / f"{asset_id}_{safe_name}"
-    image_path.write_bytes(uploaded_file.getvalue())
+    config = supabase_config()
+    if config:
+        object_path = f"wechat-inbox/{asset_id}_{safe_name}"
+        content_type = getattr(uploaded_file, "type", None) or "application/octet-stream"
+        upload_supabase_object(config, object_path, uploaded_file.getvalue(), content_type)
+    else:
+        WECHAT_INBOX.mkdir(parents=True, exist_ok=True)
+        image_path = WECHAT_INBOX / f"{asset_id}_{safe_name}"
+        image_path.write_bytes(uploaded_file.getvalue())
     metadata = {
         "id": asset_id,
         "filename": safe_name,
         "context": context,
         "permission_confirmed": permission_confirmed,
         "received_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-        "path": str(image_path.relative_to(APP_DIR)),
     }
-    image_path.with_suffix(image_path.suffix + ".json").write_text(
-        json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    if config:
+        metadata["object_path"] = object_path
+        metadata["metadata_path"] = f"{object_path}.json"
+        upload_supabase_object(
+            config,
+            metadata["metadata_path"],
+            json.dumps(metadata, ensure_ascii=False, indent=2).encode("utf-8"),
+            "application/json",
+        )
+    else:
+        metadata["path"] = str(image_path.relative_to(APP_DIR))
+        metadata_file = image_path.with_suffix(image_path.suffix + ".json")
+        metadata_file.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 def work_images() -> list[dict]:
+    config = supabase_config()
+    if config:
+        response = requests.post(
+            f"{config['url']}/storage/v1/object/list/{config['bucket']}",
+            headers=supabase_headers(config),
+            json={"prefix": "wechat-inbox/", "limit": 1000, "offset": 0, "sortBy": {"column": "created_at", "order": "desc"}},
+            timeout=30,
+        )
+        response.raise_for_status()
+        items = []
+        for entry in response.json():
+            name = entry.get("name", "")
+            if not name.endswith(".json"):
+                continue
+            metadata_path = f"wechat-inbox/{name}"
+            metadata_response = requests.get(
+                supabase_object_url(config, metadata_path), headers=supabase_headers(config), timeout=30
+            )
+            if metadata_response.status_code == 404:
+                continue
+            metadata_response.raise_for_status()
+            metadata = metadata_response.json()
+            object_path = metadata.get("object_path", metadata_path[:-5])
+            from urllib.parse import quote
+
+            signed_response = requests.post(
+                f"{config['url']}/storage/v1/object/sign/{config['bucket']}/{quote(object_path, safe='/')}",
+                headers=supabase_headers(config),
+                json={"expiresIn": 3600},
+                timeout=30,
+            )
+            signed_response.raise_for_status()
+            signed_path = signed_response.json().get("signedURL", "")
+            if signed_path.startswith("/"):
+                image_url = f"{config['url']}/storage/v1{signed_path}" if not signed_path.startswith("/storage/v1") else f"{config['url']}{signed_path}"
+            else:
+                image_url = signed_path
+            items.append({**metadata, "object_path": object_path, "metadata_path": metadata_path, "image_url": image_url})
+        return items
     if not WECHAT_INBOX.exists():
         return []
     items = []
@@ -184,7 +295,8 @@ def work_images() -> list[dict]:
             continue
         metadata_path = image_path.with_suffix(image_path.suffix + ".json")
         metadata = json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.exists() else {}
-        items.append({**metadata, "path": str(image_path.relative_to(APP_DIR)), "absolute_path": image_path})
+        metadata["metadata_file"] = metadata_path
+        items.append({**metadata, "path": str(image_path.relative_to(APP_DIR)), "absolute_path": image_path, "image_url": str(image_path)})
     return items
 
 
@@ -794,16 +906,20 @@ def main() -> None:
 
     with tabs[2]:
         st.subheader("作品素材收件箱")
-        st.caption("把微信聊天里的图片先在电脑上另存，再上传到这里。素材只保存在本机，上传时请注明作品背景与公开展示授权。")
+        cloud_assets_enabled = supabase_config() is not None
+        if cloud_assets_enabled:
+            st.caption("手动导入的图片保存在 Supabase 云端素材库。微信同步助手导入的图片会标记为待确认，请核对作品背景与公开展示授权。")
+        else:
+            st.caption("把微信聊天里的图片先在电脑上另存，再上传到这里。当前图片保存在工作台运行目录，配置云端存储后可长期保存并自动同步。")
         with st.form("work-image-import"):
             incoming_images = st.file_uploader("导入作品图片", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True, key="work-inbox-uploader")
             image_context = st.text_area("作品说明", placeholder="作品媒材、创作主题、作者想法；请勿填写群聊昵称、头像或联系方式。", height=90)
             image_permission = st.checkbox("我已确认作品作者（未成年人作品则包括监护人）同意公开展示")
-            import_button = st.form_submit_button("保存到本机作品素材库", type="primary", use_container_width=True, disabled=not bool(incoming_images))
+            import_button = st.form_submit_button("保存到云端作品素材库" if cloud_assets_enabled else "保存到本机作品素材库", type="primary", use_container_width=True, disabled=not bool(incoming_images))
         if import_button:
             for incoming in incoming_images:
                 import_work_image(incoming, image_context.strip(), image_permission)
-            st.success(f"已保存 {len(incoming_images)} 张图片到本机素材收件箱。")
+            st.success(f"已保存 {len(incoming_images)} 张图片到{'云端' if cloud_assets_enabled else '本机'}素材收件箱。")
             st.rerun()
         assets = work_images()
         if assets:
@@ -811,10 +927,17 @@ def main() -> None:
             asset_columns = st.columns(min(3, len(assets)))
             for index, asset in enumerate(assets[:9]):
                 with asset_columns[index % len(asset_columns)]:
-                    st.image(str(asset["absolute_path"]))
-                    st.caption(f"{asset.get('filename', asset['absolute_path'].name)} · {'展示授权已确认' if asset.get('permission_confirmed') else '授权待确认'}")
-                    if asset.get("context"):
-                        st.write(asset["context"])
+                    st.image(asset["image_url"])
+                    st.caption(f"{asset.get('filename', '微信图片')} · {'展示授权已确认' if asset.get('permission_confirmed') else '授权待确认'}")
+                    asset_id = asset.get("id") or asset.get("object_path", str(index))
+                    with st.form(f"asset-review-{asset_id}"):
+                        asset_context = st.text_area("作品说明", value=asset.get("context", ""), key=f"asset-context-{asset_id}", height=70)
+                        asset_permission = st.checkbox("已确认作者同意公开展示", value=bool(asset.get("permission_confirmed")), key=f"asset-permission-{asset_id}")
+                        asset_save = st.form_submit_button("保存确认")
+                    if asset_save:
+                        save_asset_metadata(asset, asset_context.strip(), asset_permission)
+                        st.success("素材说明已更新。")
+                        st.rerun()
         else:
             st.info("素材收件箱为空。上传保存到电脑的作品图片后，会显示在这里。")
 
