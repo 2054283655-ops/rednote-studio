@@ -640,11 +640,14 @@ async def _xhs_signature(uri: str, data=None, a1: str = "", web_session: str = "
 
 
 def xhs_signature(uri: str, data=None, a1: str = "", web_session: str = "") -> dict:
-    loop = asyncio.ProactorEventLoop()
-    asyncio.set_event_loop(loop)
+    # Use the platform default. ProactorEventLoop exists on Windows only.
+    loop = asyncio.new_event_loop()
     try:
+        asyncio.set_event_loop(loop)
         return loop.run_until_complete(_xhs_signature(uri, data, a1, web_session))
     finally:
+        loop.run_until_complete(loop.shutdown_asyncgens())
+        asyncio.set_event_loop(None)
         loop.close()
 
 
