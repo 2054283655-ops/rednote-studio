@@ -26,7 +26,7 @@ streamlit run app.py
 
 ## 微信图片自动同步与云端存储
 
-图片同步在 Windows 电脑上运行。它扫描你首次选择的文件夹及其子文件夹，查找 JPG、PNG 和 WebP 图片，等待文件写入完成后上传到私有 Supabase bucket。请直接选择微信设置中实际使用的自动保存目录，避免监视下载、桌面等包含其他图片的宽泛目录。单张图片最大 10 MB，内容相同的图片不会重复保存。微信缓存里的 `.dat` 文件、聊天记录、文字、头像和其他文件不会读取。
+图片同步在 Windows 电脑上运行。它扫描你首次选择的文件夹及其子文件夹，查找 JPG、PNG 和 WebP 图片，等待文件写入完成后上传到私有 Supabase bucket。请直接选择微信设置中实际使用的自动保存目录，避免监视下载、桌面等包含其他图片的宽泛目录。单张图片最大 10 MB，内容相同的图片不会重复保存。微信缓存里的 `.dat` 文件、聊天记录、文字、头像和其他文件不会读取。素材收件箱默认只显示网页上传的图片和用户确认保留的旧作品，旧同步素材可切换显示并批量删除。
 
 1. 在 Supabase 创建项目，在 Dashboard 的 SQL Editor 执行 `supabase-storage-setup.sql`。该脚本创建私有 `studio-assets` bucket，并允许公开 anon key 仅向 `wechat-inbox/` 路径新增图片及 JSON 元数据。素材读取和签名链接使用 service role key。
 2. 在 Streamlit Community Cloud 的应用 Secrets 中保留现有设置，并增加以下两项。`SUPABASE_SERVICE_ROLE_KEY` 只能放在 Streamlit Secrets，不能填入同步助手或提交到 GitHub。

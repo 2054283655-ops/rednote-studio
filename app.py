@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import html
 import io
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
@@ -26,6 +27,8 @@ DB_PATH = APP_DIR / "studio.sqlite3"
 MEDIA_DIR = APP_DIR / "media"
 WECHAT_INBOX = MEDIA_DIR / "wechat_inbox"
 SUPABASE_BUCKET = "studio-assets"
+# This pre-source-label asset is the workshop photo the user identified as theirs.
+LEGACY_USER_ASSET_FILENAMES = {"53982e96d9c90fe41b1ddacf4a2a9a4b.jpg"}
 WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
 STATUS_LABELS = {
     "needs_review": "待审核",
@@ -312,7 +315,7 @@ def import_work_image(uploaded_file, context: str, permission_confirmed: bool) -
         metadata_file.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def work_images(include_hidden: bool = False, limit: int = 9) -> list[dict]:
+def work_images(include_hidden: bool = False, include_other_sources: bool = False, limit: int = 100) -> list[dict]:
     config = supabase_config()
     if config:
         list_url = f"{config['url']}/storage/v1/object/list/{config['bucket']}"
@@ -349,6 +352,12 @@ def work_images(include_hidden: bool = False, limit: int = 9) -> list[dict]:
                 metadata_response.raise_for_status()
                 metadata = metadata_response.json()
                 if metadata.get("hidden", False) and not include_hidden:
+                    return None
+                is_user_upload = (
+                    metadata.get("source") == "direct_upload"
+                    or metadata.get("filename") in LEGACY_USER_ASSET_FILENAMES
+                )
+                if not include_other_sources and not is_user_upload:
                     return None
                 return {
                     **metadata,
@@ -398,6 +407,12 @@ def work_images(include_hidden: bool = False, limit: int = 9) -> list[dict]:
         metadata_path = image_path.with_suffix(image_path.suffix + ".json")
         metadata = json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.exists() else {}
         if metadata.get("hidden", False) and not include_hidden:
+            continue
+        is_user_upload = (
+            metadata.get("source") == "direct_upload"
+            or metadata.get("filename", image_path.name) in LEGACY_USER_ASSET_FILENAMES
+        )
+        if not include_other_sources and not is_user_upload:
             continue
         metadata["metadata_file"] = metadata_path
         items.append({**metadata, "path": str(image_path.relative_to(APP_DIR)), "absolute_path": image_path, "image_url": str(image_path)})
@@ -796,6 +811,12 @@ def main() -> None:
         .status--scheduled { background:#e7edf3; color:#34516a; }
         .status--needs_revision { background:#f5e7df; color:#803d24; }
         .status--published { background:#e9e8e3; color:#4e4a40; }
+        .asset-hover-card { position:relative; overflow:hidden; border-radius:12px; background:#efede8; }
+        .asset-hover-card img { display:block; width:100%; height:260px; object-fit:contain; }
+        .asset-hover-detail { position:absolute; inset:0; display:flex; flex-direction:column; justify-content:flex-end; gap:.35rem; padding:1rem; color:#fff; background:linear-gradient(transparent 25%,rgba(25,22,20,.88)); opacity:0; transition:opacity .16s ease; }
+        .asset-hover-card:hover .asset-hover-detail { opacity:1; }
+        .asset-hover-detail strong { overflow-wrap:anywhere; }
+        .asset-hover-detail span { font-size:.9rem; line-height:1.45; }
         div.stButton > button[kind="primary"] { background:var(--accent); border-color:var(--accent); }
         div.stButton > button, div.stDownloadButton > button { border-radius:8px; min-height:2.8rem; font-weight:600; transition:transform .15s ease, background-color .15s ease; }
         div.stButton > button:hover, div.stDownloadButton > button:hover { transform:translateY(-1px); }
@@ -1060,8 +1081,16 @@ def main() -> None:
             st.success(asset_inbox_notice)
         assets_failed = False
         show_hidden_assets = st.checkbox("显示已隐藏素材", key="show-hidden-assets")
+        show_other_sources = st.checkbox(
+            "显示微信同步及旧素材",
+            help="这里会列出旧同步助手从所选文件夹上传的图片。文件夹里的 JPG、PNG、WebP 都可能被扫描。",
+            key="show-other-asset-sources",
+        )
         try:
-            assets = work_images(include_hidden=show_hidden_assets)
+            assets = work_images(
+                include_hidden=show_hidden_assets,
+                include_other_sources=show_other_sources,
+            )
         except Exception as error:
             assets = []
             assets_failed = True
@@ -1070,9 +1099,8 @@ def main() -> None:
             st.markdown("#### 最近导入")
             asset_columns = st.columns(min(3, len(assets)))
             selected_assets = []
-            for index, asset in enumerate(assets[:9]):
+            for index, asset in enumerate(assets):
                 with asset_columns[index % len(asset_columns)]:
-                    st.image(asset["image_url"])
                     source_labels = {
                         "direct_upload": "网页上传",
                         "wechat_folder_sync": "微信文件夹同步",
@@ -1080,44 +1108,55 @@ def main() -> None:
                     source_label = source_labels.get(asset.get("source"), "来源未记录")
                     visibility_label = "已隐藏" if asset.get("hidden", False) else "显示中"
                     permission_label = "展示授权已确认" if asset.get("permission_confirmed") else "授权待确认"
-                    st.caption(f"{asset.get('filename', '微信图片')} · {source_label} · {permission_label} · {visibility_label}")
                     asset_id = asset.get("id") or asset.get("object_path", str(index))
-                    if st.checkbox("加入批量删除", key=f"asset-delete-select-{asset_id}"):
-                        selected_assets.append((asset, asset_id))
-                    with st.form(f"asset-review-{asset_id}"):
-                        asset_context = st.text_area("作品说明", value=asset.get("context", ""), key=f"asset-context-{asset_id}", height=70)
-                        asset_permission = st.checkbox("作者及未成年人监护人已同意公开展示", value=bool(asset.get("permission_confirmed")), key=f"asset-permission-{asset_id}")
-                        asset_save = st.form_submit_button("保存确认")
-                        asset_hidden = st.form_submit_button("从列表隐藏" if not asset.get("hidden", False) else "恢复显示")
-                    if asset_save:
-                        try:
-                            save_asset_metadata(asset, asset_context.strip(), asset_permission)
-                            st.success("素材说明已更新。")
-                            st.rerun()
-                        except Exception as error:
-                            st.error(f"素材信息保存失败：{safe_error_message(error)}")
-                    elif asset_hidden:
-                        try:
-                            set_asset_hidden(asset, not bool(asset.get("hidden", False)))
-                            st.success("素材显示状态已更新。")
-                            st.rerun()
-                        except Exception as error:
-                            st.error(f"素材显示状态更新失败：{safe_error_message(error)}")
-                    confirm_delete_key = f"asset-delete-confirm-{asset_id}"
-                    confirm_delete = st.checkbox("确认永久删除这张图片及说明", key=confirm_delete_key)
-                    if st.button(
-                        "永久删除这张图片",
-                        key=f"asset-delete-one-{asset_id}",
-                        disabled=not confirm_delete,
-                    ):
-                        try:
-                            delete_work_images([asset])
-                            st.session_state["asset_inbox_notice"] = "已永久删除 1 张图片及其说明。"
-                            st.session_state.pop(confirm_delete_key, None)
-                            st.session_state.pop(f"asset-delete-select-{asset_id}", None)
-                            st.rerun()
-                        except Exception as error:
-                            st.error(f"图片删除失败：{safe_error_message(error)}")
+                    filename = html.escape(str(asset.get("filename", "图片")), quote=True)
+                    image_url = html.escape(str(asset["image_url"]), quote=True)
+                    context = html.escape(str(asset.get("context", "作品说明待补充。")), quote=True)
+                    hover_card = (
+                        '<div class="asset-hover-card">'
+                        f'<img src="{image_url}" alt="{filename}">'
+                        f'<div class="asset-hover-detail"><strong>{filename}</strong><span>{context}</span></div>'
+                        '</div>'
+                    )
+                    st.markdown(hover_card, unsafe_allow_html=True)
+                    with st.expander("说明与管理"):
+                        st.caption(f"{source_label} · {permission_label} · {visibility_label}")
+                        if st.checkbox("加入批量删除", key=f"asset-delete-select-{asset_id}"):
+                            selected_assets.append((asset, asset_id))
+                        with st.form(f"asset-review-{asset_id}"):
+                            asset_context = st.text_area("作品说明", value=asset.get("context", ""), key=f"asset-context-{asset_id}", height=70)
+                            asset_permission = st.checkbox("作者及未成年人监护人已同意公开展示", value=bool(asset.get("permission_confirmed")), key=f"asset-permission-{asset_id}")
+                            asset_save = st.form_submit_button("保存确认")
+                            asset_hidden = st.form_submit_button("从列表隐藏" if not asset.get("hidden", False) else "恢复显示")
+                        if asset_save:
+                            try:
+                                save_asset_metadata(asset, asset_context.strip(), asset_permission)
+                                st.success("素材说明已更新。")
+                                st.rerun()
+                            except Exception as error:
+                                st.error(f"素材信息保存失败：{safe_error_message(error)}")
+                        elif asset_hidden:
+                            try:
+                                set_asset_hidden(asset, not bool(asset.get("hidden", False)))
+                                st.success("素材显示状态已更新。")
+                                st.rerun()
+                            except Exception as error:
+                                st.error(f"素材显示状态更新失败：{safe_error_message(error)}")
+                        confirm_delete_key = f"asset-delete-confirm-{asset_id}"
+                        confirm_delete = st.checkbox("确认永久删除这张图片及说明", key=confirm_delete_key)
+                        if st.button(
+                            "永久删除这张图片",
+                            key=f"asset-delete-one-{asset_id}",
+                            disabled=not confirm_delete,
+                        ):
+                            try:
+                                delete_work_images([asset])
+                                st.session_state["asset_inbox_notice"] = "已永久删除 1 张图片及其说明。"
+                                st.session_state.pop(confirm_delete_key, None)
+                                st.session_state.pop(f"asset-delete-select-{asset_id}", None)
+                                st.rerun()
+                            except Exception as error:
+                                st.error(f"图片删除失败：{safe_error_message(error)}")
             if selected_assets:
                 st.divider()
                 st.caption(f"已选中 {len(selected_assets)} 张素材。永久删除会同时移除云端原图和说明。")
