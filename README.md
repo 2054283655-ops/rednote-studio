@@ -26,7 +26,7 @@ streamlit run app.py
 
 ## 微信图片自动同步与云端存储
 
-图片同步在 Windows 电脑上运行。它只扫描你首次选择的文件夹，递归查找 JPG、PNG 和 WebP 图片，等待文件写入完成后上传到私有 Supabase bucket。单张图片最大 10 MB，内容相同的图片不会重复保存。群聊中的图片需要先由微信保存到这个专用目录；微信缓存里的 `.dat` 文件、聊天记录、文字、头像和其他文件不会读取。请勿选择包含无关个人文件的整个微信数据目录。
+图片同步在 Windows 电脑上运行。它扫描你首次选择的文件夹及其子文件夹，查找 JPG、PNG 和 WebP 图片，等待文件写入完成后上传到私有 Supabase bucket。请直接选择微信设置中实际使用的自动保存目录，避免监视下载、桌面等包含其他图片的宽泛目录。单张图片最大 10 MB，内容相同的图片不会重复保存。微信缓存里的 `.dat` 文件、聊天记录、文字、头像和其他文件不会读取。
 
 1. 在 Supabase 创建项目，在 Dashboard 的 SQL Editor 执行 `supabase-storage-setup.sql`。该脚本创建私有 `studio-assets` bucket，并允许公开 anon key 仅向 `wechat-inbox/` 路径新增图片及 JSON 元数据。素材读取和签名链接使用 service role key。
 2. 在 Streamlit Community Cloud 的应用 Secrets 中保留现有设置，并增加以下两项。`SUPABASE_SERVICE_ROLE_KEY` 只能放在 Streamlit Secrets，不能填入同步助手或提交到 GitHub。
@@ -37,7 +37,7 @@ streamlit run app.py
    ```
 
 3. 推送新版工作台后，在电脑上配置微信把需要分享的图片保存到一个专用文件夹。
-4. 双击运行 `run-wechat-sync.ps1`。首次运行时选择该文件夹，并填入 Supabase Project URL 和 anon/public key。同步助手的本机配置保存在 `%APPDATA%\RednoteStudio\wechat_sync.json`。
+4. 双击运行 `run-wechat-sync.ps1`。首次运行时选择微信实际的自动保存文件夹，并填入 Supabase Project URL 和 anon/public key。同步助手的本机配置保存在 `%APPDATA%\RednoteStudio\wechat_sync.json`。如果只需上传少量图片，可直接在工作台「作品素材」中选择图片，不用运行文件夹同步助手。
 5. 新图片上传后会出现在工作台「作品素材」中，并标记为「授权待确认」。补充作品说明并确认作者（未成年人则包括监护人）同意公开展示后，才用于笔记。
 
 Supabase 图片会持久保存。Streamlit Community Cloud 的 SQLite 数据库仍可能在重启或重新部署后丢失，账号设置、草稿和排期目前没有迁移到 Supabase。

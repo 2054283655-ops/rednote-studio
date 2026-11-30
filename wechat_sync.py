@@ -41,7 +41,7 @@ def load_or_create_config() -> dict:
             pass
 
     print("首次运行需要配置 Supabase 和图片目录。")
-    print("图片目录请选微信自动保存图片的专用文件夹，支持 jpg、png、webp。")
+    print("请选择微信设置中实际使用的自动保存目录，支持 jpg、png、webp。")
     watch_folder = choose_folder()
     supabase_url = input("Supabase Project URL: ").strip().rstrip("/")
     anon_key = input("Supabase anon/public key: ").strip()
@@ -105,6 +105,7 @@ def upload_image(config: dict, path: Path, data: bytes) -> None:
         "filename": path.name,
         "context": "从指定的微信图片文件夹自动同步，作品背景待补充。",
         "permission_confirmed": False,
+        "source": "wechat_folder_sync",
         "received_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "object_path": object_path,
         "metadata_path": f"{object_path}.json",

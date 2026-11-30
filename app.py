@@ -152,7 +152,31 @@ def save_asset_metadata(asset: dict, context: str, permission_confirmed: bool) -
             "application/json",
         )
         return
-    updated = {**asset, "context": context, "permission_confirmed": permission_confirmed}
+    updated = {
+        key: value for key, value in asset.items()
+        if key not in {"image_url", "absolute_path", "metadata_file"}
+    }
+    updated.update({"context": context, "permission_confirmed": permission_confirmed})
+    metadata_file = asset.get("metadata_file")
+    if metadata_file:
+        metadata_file.write_text(json.dumps(updated, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def set_asset_hidden(asset: dict, hidden: bool) -> None:
+    config = supabase_config()
+    updated = {
+        key: value for key, value in asset.items()
+        if key not in {"image_url", "absolute_path", "metadata_file"}
+    }
+    updated["hidden"] = hidden
+    if config and asset.get("metadata_path"):
+        upload_supabase_object(
+            config,
+            asset["metadata_path"],
+            json.dumps(updated, ensure_ascii=False, indent=2).encode("utf-8"),
+            "application/json",
+        )
+        return
     metadata_file = asset.get("metadata_file")
     if metadata_file:
         metadata_file.write_text(json.dumps(updated, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -239,6 +263,7 @@ def import_work_image(uploaded_file, context: str, permission_confirmed: bool) -
         "filename": safe_name,
         "context": context,
         "permission_confirmed": permission_confirmed,
+        "source": "direct_upload",
         "received_at": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
     if config:
@@ -256,45 +281,66 @@ def import_work_image(uploaded_file, context: str, permission_confirmed: bool) -
         metadata_file.write_text(json.dumps(metadata, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def work_images() -> list[dict]:
+def work_images(include_hidden: bool = False, limit: int = 9) -> list[dict]:
     config = supabase_config()
     if config:
-        response = requests.post(
-            f"{config['url']}/storage/v1/object/list/{config['bucket']}",
-            headers=supabase_headers(config),
-            json={"prefix": "wechat-inbox/", "limit": 1000, "offset": 0, "sortBy": {"column": "created_at", "order": "desc"}},
-            timeout=30,
-        )
-        response.raise_for_status()
+        list_url = f"{config['url']}/storage/v1/object/list/{config['bucket']}"
+        page_size = 100
+        offset = 0
         items = []
-        for entry in response.json():
-            name = entry.get("name", "")
-            if not name.endswith(".json"):
-                continue
-            metadata_path = f"wechat-inbox/{name}"
-            metadata_response = requests.get(
-                supabase_object_url(config, metadata_path), headers=supabase_headers(config), timeout=30
-            )
-            if metadata_response.status_code == 404:
-                continue
-            metadata_response.raise_for_status()
-            metadata = metadata_response.json()
-            object_path = metadata.get("object_path", metadata_path[:-5])
-            from urllib.parse import quote
-
-            signed_response = requests.post(
-                f"{config['url']}/storage/v1/object/sign/{config['bucket']}/{quote(object_path, safe='/')}",
+        while len(items) < limit:
+            response = requests.post(
+                list_url,
                 headers=supabase_headers(config),
-                json={"expiresIn": 3600},
+                json={
+                    "prefix": "wechat-inbox/",
+                    "limit": page_size,
+                    "offset": offset,
+                    "sortBy": {"column": "created_at", "order": "desc"},
+                },
                 timeout=30,
             )
-            signed_response.raise_for_status()
-            signed_path = signed_response.json().get("signedURL", "")
-            if signed_path.startswith("/"):
-                image_url = f"{config['url']}/storage/v1{signed_path}" if not signed_path.startswith("/storage/v1") else f"{config['url']}{signed_path}"
-            else:
-                image_url = signed_path
-            items.append({**metadata, "object_path": object_path, "metadata_path": metadata_path, "image_url": image_url})
+            response.raise_for_status()
+            entries = response.json()
+            for entry in entries:
+                name = entry.get("name", "")
+                if not name.lower().endswith(".json"):
+                    continue
+                metadata_path = f"wechat-inbox/{name}"
+                metadata_response = requests.get(
+                    supabase_object_url(config, metadata_path),
+                    headers=supabase_headers(config),
+                    timeout=30,
+                )
+                if metadata_response.status_code == 404:
+                    continue
+                metadata_response.raise_for_status()
+                metadata = metadata_response.json()
+                if metadata.get("hidden", False) and not include_hidden:
+                    continue
+
+                object_path = metadata.get("object_path", metadata_path[:-5])
+                from urllib.parse import quote
+
+                signed_response = requests.post(
+                    f"{config['url']}/storage/v1/object/sign/{config['bucket']}/{quote(object_path, safe='/')}",
+                    headers=supabase_headers(config),
+                    json={"expiresIn": 3600},
+                    timeout=30,
+                )
+                signed_response.raise_for_status()
+                signed_path = signed_response.json().get("signedURL", "")
+                if signed_path.startswith("/"):
+                    image_url = f"{config['url']}/storage/v1{signed_path}" if not signed_path.startswith("/storage/v1") else f"{config['url']}{signed_path}"
+                else:
+                    image_url = signed_path
+                items.append({**metadata, "object_path": object_path, "metadata_path": metadata_path, "image_url": image_url})
+                if len(items) >= limit:
+                    break
+
+            offset += len(entries)
+            if len(entries) < page_size or len(items) >= limit:
+                break
         return items
     if not WECHAT_INBOX.exists():
         return []
@@ -304,8 +350,12 @@ def work_images() -> list[dict]:
             continue
         metadata_path = image_path.with_suffix(image_path.suffix + ".json")
         metadata = json.loads(metadata_path.read_text(encoding="utf-8")) if metadata_path.exists() else {}
+        if metadata.get("hidden", False) and not include_hidden:
+            continue
         metadata["metadata_file"] = metadata_path
         items.append({**metadata, "path": str(image_path.relative_to(APP_DIR)), "absolute_path": image_path, "image_url": str(image_path)})
+        if len(items) >= limit:
+            break
     return items
 
 
@@ -941,6 +991,7 @@ def main() -> None:
                 st.markdown("1. 创建 Supabase 项目。\n2. 在项目 SQL Editor 运行仓库里的 `supabase-storage-setup.sql`。\n3. 在 Streamlit 应用 Secrets 添加 `SUPABASE_URL` 和 `SUPABASE_SERVICE_ROLE_KEY`。\n4. 重启或重新部署工作台，再运行 Windows 图片同步助手。")
                 st.link_button("打开 Supabase", "https://supabase.com/dashboard/", use_container_width=True)
             st.caption("自动同步助手只监视你选择的图片文件夹。微信图片需保存到该目录，群聊和微信缓存不会被直接读取。")
+        st.caption("网页上传会直接保存图片，不用再放进同步文件夹。自动同步助手会上传监视目录里的所有图片，请选择微信实际使用的自动保存目录，避免混入其他图片。")
         with st.form("work-image-import"):
             incoming_images = st.file_uploader("导入作品图片", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True, key="work-inbox-uploader")
             image_context = st.text_area("作品说明", placeholder="作品媒材、创作主题、作者想法；请勿填写群聊昵称、头像或联系方式。", height=90)
@@ -958,8 +1009,9 @@ def main() -> None:
                 except Exception as error:
                     st.error(f"图片保存失败：{safe_error_message(error)}")
         assets_failed = False
+        show_hidden_assets = st.checkbox("显示已隐藏素材", key="show-hidden-assets")
         try:
-            assets = work_images()
+            assets = work_images(include_hidden=show_hidden_assets)
         except Exception as error:
             assets = []
             assets_failed = True
@@ -970,12 +1022,20 @@ def main() -> None:
             for index, asset in enumerate(assets[:9]):
                 with asset_columns[index % len(asset_columns)]:
                     st.image(asset["image_url"])
-                    st.caption(f"{asset.get('filename', '微信图片')} · {'展示授权已确认' if asset.get('permission_confirmed') else '授权待确认'}")
+                    source_labels = {
+                        "direct_upload": "网页上传",
+                        "wechat_folder_sync": "微信文件夹同步",
+                    }
+                    source_label = source_labels.get(asset.get("source"), "来源未记录")
+                    visibility_label = "已隐藏" if asset.get("hidden", False) else "显示中"
+                    permission_label = "展示授权已确认" if asset.get("permission_confirmed") else "授权待确认"
+                    st.caption(f"{asset.get('filename', '微信图片')} · {source_label} · {permission_label} · {visibility_label}")
                     asset_id = asset.get("id") or asset.get("object_path", str(index))
                     with st.form(f"asset-review-{asset_id}"):
                         asset_context = st.text_area("作品说明", value=asset.get("context", ""), key=f"asset-context-{asset_id}", height=70)
                         asset_permission = st.checkbox("作者及未成年人监护人已同意公开展示", value=bool(asset.get("permission_confirmed")), key=f"asset-permission-{asset_id}")
                         asset_save = st.form_submit_button("保存确认")
+                        asset_hidden = st.form_submit_button("从列表隐藏" if not asset.get("hidden", False) else "恢复显示")
                     if asset_save:
                         try:
                             save_asset_metadata(asset, asset_context.strip(), asset_permission)
@@ -983,6 +1043,13 @@ def main() -> None:
                             st.rerun()
                         except Exception as error:
                             st.error(f"素材信息保存失败：{safe_error_message(error)}")
+                    elif asset_hidden:
+                        try:
+                            set_asset_hidden(asset, not bool(asset.get("hidden", False)))
+                            st.success("素材显示状态已更新。")
+                            st.rerun()
+                        except Exception as error:
+                            st.error(f"素材显示状态更新失败：{safe_error_message(error)}")
         elif not assets_failed:
             st.info("素材收件箱为空。上传保存到电脑的作品图片后，会显示在这里。")
 
