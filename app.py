@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import io
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import hmac
 import hashlib
 import os
@@ -302,10 +303,11 @@ def work_images(include_hidden: bool = False, limit: int = 9) -> list[dict]:
             )
             response.raise_for_status()
             entries = response.json()
-            for entry in entries:
+
+            def read_metadata(entry: dict) -> dict | None:
                 name = entry.get("name", "")
                 if not name.lower().endswith(".json"):
-                    continue
+                    return None
                 metadata_path = f"wechat-inbox/{name}"
                 metadata_response = requests.get(
                     supabase_object_url(config, metadata_path),
@@ -313,17 +315,27 @@ def work_images(include_hidden: bool = False, limit: int = 9) -> list[dict]:
                     timeout=30,
                 )
                 if metadata_response.status_code == 404:
-                    continue
+                    return None
                 metadata_response.raise_for_status()
                 metadata = metadata_response.json()
                 if metadata.get("hidden", False) and not include_hidden:
-                    continue
+                    return None
+                return {
+                    **metadata,
+                    "metadata_path": metadata_path,
+                    "object_path": metadata.get("object_path", metadata_path[:-5]),
+                }
 
-                object_path = metadata.get("object_path", metadata_path[:-5])
+            with ThreadPoolExecutor(max_workers=8) as executor:
+                metadata_items = [item for item in executor.map(read_metadata, entries) if item]
+
+            metadata_items = metadata_items[:limit - len(items)]
+
+            def sign_image(asset: dict) -> str:
                 from urllib.parse import quote
 
                 signed_response = requests.post(
-                    f"{config['url']}/storage/v1/object/sign/{config['bucket']}/{quote(object_path, safe='/')}",
+                    f"{config['url']}/storage/v1/object/sign/{config['bucket']}/{quote(asset['object_path'], safe='/')}",
                     headers=supabase_headers(config),
                     json={"expiresIn": 3600},
                     timeout=30,
@@ -334,9 +346,14 @@ def work_images(include_hidden: bool = False, limit: int = 9) -> list[dict]:
                     image_url = f"{config['url']}/storage/v1{signed_path}" if not signed_path.startswith("/storage/v1") else f"{config['url']}{signed_path}"
                 else:
                     image_url = signed_path
-                items.append({**metadata, "object_path": object_path, "metadata_path": metadata_path, "image_url": image_url})
-                if len(items) >= limit:
-                    break
+                return image_url
+
+            with ThreadPoolExecutor(max_workers=8) as executor:
+                image_urls = list(executor.map(sign_image, metadata_items))
+            items.extend(
+                {**asset, "image_url": image_url}
+                for asset, image_url in zip(metadata_items, image_urls)
+            )
 
             offset += len(entries)
             if len(entries) < page_size or len(items) >= limit:
