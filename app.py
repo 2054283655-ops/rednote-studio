@@ -10,6 +10,9 @@ import hashlib
 import os
 import re
 import sqlite3
+import subprocess
+import sys
+import threading
 import uuid
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -625,6 +628,7 @@ def make_event_poster(api_key: str, post: dict) -> Path:
 
 async def _xhs_signature(uri: str, data=None, a1: str = "", web_session: str = "") -> dict:
     async with async_playwright() as playwright:
+        _ensure_playwright_chromium(playwright.chromium.executable_path)
         browser = await playwright.chromium.launch(headless=True)
         try:
             context = await browser.new_context()
@@ -637,6 +641,32 @@ async def _xhs_signature(uri: str, data=None, a1: str = "", web_session: str = "
             return {"x-s": values["X-s"], "x-t": str(values["X-t"])}
         finally:
             await browser.close()
+
+
+_playwright_install_lock = threading.Lock()
+
+
+def _ensure_playwright_chromium(executable_path: str) -> None:
+    """Install Playwright's browser on first use when the host has no browser cache."""
+    if Path(executable_path).is_file():
+        return
+
+    with _playwright_install_lock:
+        if Path(executable_path).is_file():
+            return
+
+        result = subprocess.run(
+            [sys.executable, "-m", "playwright", "install", "chromium"],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        if result.returncode != 0 or not Path(executable_path).is_file():
+            detail = (result.stderr or result.stdout).strip()
+            if not detail:
+                detail = "Playwright 安装命令未生成 Chromium 可执行文件。"
+            raise RuntimeError(f"云端浏览器安装失败：{detail[-1600:]}")
 
 
 def xhs_signature(uri: str, data=None, a1: str = "", web_session: str = "") -> dict:
