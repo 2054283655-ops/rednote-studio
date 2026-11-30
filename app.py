@@ -183,6 +183,36 @@ def set_asset_hidden(asset: dict, hidden: bool) -> None:
         metadata_file.write_text(json.dumps(updated, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def delete_work_images(assets: list[dict]) -> None:
+    config = supabase_config()
+    if config:
+        object_paths = []
+        for asset in assets:
+            object_path = asset.get("object_path")
+            metadata_path = asset.get("metadata_path")
+            if not object_path and metadata_path:
+                object_path = metadata_path[:-5]
+            if object_path:
+                object_paths.append(object_path)
+            if metadata_path:
+                object_paths.append(metadata_path)
+
+        response = requests.delete(
+            f"{config['url']}/storage/v1/object/{config['bucket']}",
+            headers=supabase_headers(config),
+            json={"prefixes": object_paths},
+            timeout=60,
+        )
+        response.raise_for_status()
+        return
+
+    for asset in assets:
+        for key in ("absolute_path", "metadata_file"):
+            path = asset.get(key)
+            if path and Path(path).is_file():
+                Path(path).unlink()
+
+
 def initialize() -> None:
     with db() as connection:
         connection.execute(
@@ -1025,6 +1055,9 @@ def main() -> None:
                     st.rerun()
                 except Exception as error:
                     st.error(f"图片保存失败：{safe_error_message(error)}")
+        asset_inbox_notice = st.session_state.pop("asset_inbox_notice", None)
+        if asset_inbox_notice:
+            st.success(asset_inbox_notice)
         assets_failed = False
         show_hidden_assets = st.checkbox("显示已隐藏素材", key="show-hidden-assets")
         try:
@@ -1036,6 +1069,7 @@ def main() -> None:
         if assets:
             st.markdown("#### 最近导入")
             asset_columns = st.columns(min(3, len(assets)))
+            selected_assets = []
             for index, asset in enumerate(assets[:9]):
                 with asset_columns[index % len(asset_columns)]:
                     st.image(asset["image_url"])
@@ -1048,6 +1082,8 @@ def main() -> None:
                     permission_label = "展示授权已确认" if asset.get("permission_confirmed") else "授权待确认"
                     st.caption(f"{asset.get('filename', '微信图片')} · {source_label} · {permission_label} · {visibility_label}")
                     asset_id = asset.get("id") or asset.get("object_path", str(index))
+                    if st.checkbox("加入批量删除", key=f"asset-delete-select-{asset_id}"):
+                        selected_assets.append((asset, asset_id))
                     with st.form(f"asset-review-{asset_id}"):
                         asset_context = st.text_area("作品说明", value=asset.get("context", ""), key=f"asset-context-{asset_id}", height=70)
                         asset_permission = st.checkbox("作者及未成年人监护人已同意公开展示", value=bool(asset.get("permission_confirmed")), key=f"asset-permission-{asset_id}")
@@ -1067,6 +1103,44 @@ def main() -> None:
                             st.rerun()
                         except Exception as error:
                             st.error(f"素材显示状态更新失败：{safe_error_message(error)}")
+                    confirm_delete_key = f"asset-delete-confirm-{asset_id}"
+                    confirm_delete = st.checkbox("确认永久删除这张图片及说明", key=confirm_delete_key)
+                    if st.button(
+                        "永久删除这张图片",
+                        key=f"asset-delete-one-{asset_id}",
+                        disabled=not confirm_delete,
+                    ):
+                        try:
+                            delete_work_images([asset])
+                            st.session_state["asset_inbox_notice"] = "已永久删除 1 张图片及其说明。"
+                            st.session_state.pop(confirm_delete_key, None)
+                            st.session_state.pop(f"asset-delete-select-{asset_id}", None)
+                            st.rerun()
+                        except Exception as error:
+                            st.error(f"图片删除失败：{safe_error_message(error)}")
+            if selected_assets:
+                st.divider()
+                st.caption(f"已选中 {len(selected_assets)} 张素材。永久删除会同时移除云端原图和说明。")
+                bulk_confirm_key = "confirm-bulk-asset-delete"
+                confirm_bulk_delete = st.checkbox(
+                    f"确认永久删除选中的 {len(selected_assets)} 张图片及说明",
+                    key=bulk_confirm_key,
+                )
+                if st.button(
+                    f"永久删除选中的 {len(selected_assets)} 张图片",
+                    key="delete-selected-assets",
+                    disabled=not confirm_bulk_delete,
+                ):
+                    try:
+                        delete_work_images([asset for asset, _ in selected_assets])
+                        for _, asset_id in selected_assets:
+                            st.session_state.pop(f"asset-delete-select-{asset_id}", None)
+                            st.session_state.pop(f"asset-delete-confirm-{asset_id}", None)
+                        st.session_state.pop(bulk_confirm_key, None)
+                        st.session_state["asset_inbox_notice"] = f"已永久删除 {len(selected_assets)} 张图片及其说明。"
+                        st.rerun()
+                    except Exception as error:
+                        st.error(f"批量删除失败：{safe_error_message(error)}")
         elif not assets_failed:
             st.info("素材收件箱为空。上传保存到电脑的作品图片后，会显示在这里。")
 
