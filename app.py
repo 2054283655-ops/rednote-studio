@@ -637,6 +637,9 @@ async def _xhs_signature(uri: str, data=None, a1: str = "", web_session: str = "
         browser = await playwright.chromium.launch(headless=True)
         try:
             context = await browser.new_context(user_agent=XHS_USER_AGENT)
+            await context.add_init_script(
+                "Object.defineProperty(Navigator.prototype, 'platform', {get: () => 'Win32'});"
+            )
             page = await context.new_page()
             await page.goto("https://www.xiaohongshu.com", wait_until="domcontentloaded", timeout=30000)
             await context.add_cookies([{"name": "a1", "value": a1 or "", "domain": ".xiaohongshu.com", "path": "/"}])
