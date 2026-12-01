@@ -670,8 +670,9 @@ def _ensure_playwright_chromium(executable_path: str) -> None:
 
 
 def xhs_signature(uri: str, data=None, a1: str = "", web_session: str = "") -> dict:
-    # Use the platform default. ProactorEventLoop exists on Windows only.
-    loop = asyncio.new_event_loop()
+    # Playwright launches a subprocess, which Windows' SelectorEventLoop cannot do.
+    # Streamlit Cloud runs Linux and must keep using that platform's default loop.
+    loop = asyncio.ProactorEventLoop() if sys.platform == "win32" else asyncio.new_event_loop()
     try:
         asyncio.set_event_loop(loop)
         return loop.run_until_complete(_xhs_signature(uri, data, a1, web_session))
