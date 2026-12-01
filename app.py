@@ -30,6 +30,11 @@ DB_PATH = APP_DIR / "studio.sqlite3"
 MEDIA_DIR = APP_DIR / "media"
 WECHAT_INBOX = MEDIA_DIR / "wechat_inbox"
 SUPABASE_BUCKET = "studio-assets"
+XHS_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/111.0.0.0 Safari/537.36"
+)
 # This pre-source-label asset is the workshop photo the user identified as theirs.
 LEGACY_USER_ASSET_FILENAMES = {"53982e96d9c90fe41b1ddacf4a2a9a4b.jpg"}
 WEEKDAYS = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
@@ -631,7 +636,7 @@ async def _xhs_signature(uri: str, data=None, a1: str = "", web_session: str = "
         _ensure_playwright_chromium(playwright.chromium.executable_path)
         browser = await playwright.chromium.launch(headless=True)
         try:
-            context = await browser.new_context()
+            context = await browser.new_context(user_agent=XHS_USER_AGENT)
             page = await context.new_page()
             await page.goto("https://www.xiaohongshu.com", wait_until="domcontentloaded", timeout=30000)
             await context.add_cookies([{"name": "a1", "value": a1 or "", "domain": ".xiaohongshu.com", "path": "/"}])
@@ -685,7 +690,7 @@ def xhs_signature(uri: str, data=None, a1: str = "", web_session: str = "") -> d
 def new_xhs_client():
     from xhs import XhsClient
 
-    return XhsClient(sign=xhs_signature)
+    return XhsClient(user_agent=XHS_USER_AGENT, sign=xhs_signature)
 
 
 def post_to_xhs(client, post: dict) -> dict:
