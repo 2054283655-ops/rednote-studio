@@ -917,7 +917,7 @@ def main() -> None:
         if st.session_state.xhs_connected:
             st.success("账号已扫码连接（当前会话）")
             if st.button("断开小红书账号", use_container_width=True):
-                for key in ("xhs_connected", "xhs_client", "xhs_qr_info", "xhs_qr_image"):
+                for key in ("xhs_connected", "xhs_client", "xhs_qr_info", "xhs_qr_image", "xhs_phone_client", "xhs_phone_sent_to"):
                     st.session_state.pop(key, None)
                 st.session_state.xhs_connected = False
                 st.rerun()
@@ -932,9 +932,11 @@ def main() -> None:
                         qr_buffer = io.BytesIO()
                         qr_image.save(qr_buffer, format="PNG")
                         st.session_state.xhs_client = client
+                        st.session_state.pop("xhs_qr_error", None)
                         st.session_state.xhs_qr_info = qr_info
                         st.session_state.xhs_qr_image = qr_buffer.getvalue()
                 except Exception as error:
+                    st.session_state.xhs_qr_error = "-1" if "-1" in str(error) else ""
                     st.error(f"二维码申请失败：{safe_error_message(error)}")
             if st.session_state.get("xhs_qr_image"):
                 st.image(st.session_state.xhs_qr_image, width=210, caption="请用小红书 App 扫码登录")
@@ -950,6 +952,44 @@ def main() -> None:
                         st.info("还没有确认登录。请在手机小红书里完成扫码确认后再检查。")
                     except Exception as error:
                         st.error(f"检查登录状态失败：{safe_error_message(error)}")
+            elif st.session_state.get("xhs_qr_error") == "-1":
+                st.caption("小红书拒绝了云端二维码申请，可尝试手机号验证码登录。")
+
+            with st.expander("手机号验证码登录"):
+                phone = st.text_input("手机号", key="xhs-login-phone", placeholder="请输入绑定小红书的手机号")
+                if st.button("发送短信验证码", key="xhs-send-sms", use_container_width=True):
+                    if not phone.strip():
+                        st.warning("请先填写手机号。")
+                    else:
+                        try:
+                            client = st.session_state.get("xhs_phone_client") or new_xhs_client()
+                            with st.spinner("正在请求发送验证码…"):
+                                client.send_code(phone.strip())
+                            st.session_state.xhs_phone_client = client
+                            st.session_state.xhs_phone_sent_to = phone.strip()
+                            st.success("验证码已请求发送，请查看短信。")
+                        except Exception as error:
+                            st.error(f"发送验证码失败：{safe_error_message(error)}")
+
+                if st.session_state.get("xhs_phone_sent_to") == phone.strip():
+                    verification_code = st.text_input("短信验证码", key="xhs-login-code", max_chars=8)
+                    if st.button("验证并登录", key="xhs-verify-sms", use_container_width=True):
+                        try:
+                            client = st.session_state.xhs_phone_client
+                            with st.spinner("正在验证并登录…"):
+                                token_info = client.check_code(phone.strip(), verification_code.strip())
+                                mobile_token = token_info.get("mobile_token")
+                                if not mobile_token:
+                                    raise ValueError("小红书没有返回登录凭据，请检查验证码或重新获取。")
+                                client.login_code(phone.strip(), mobile_token)
+                                client.get_self_info()
+                            st.session_state.xhs_client = client
+                            st.session_state.xhs_connected = True
+                            st.session_state.pop("xhs_phone_client", None)
+                            st.session_state.pop("xhs_phone_sent_to", None)
+                            st.rerun()
+                        except Exception as error:
+                            st.error(f"手机号登录失败：{safe_error_message(error)}")
         st.link_button("打开小红书创作中心", "https://creator.xiaohongshu.com/", use_container_width=True)
         if not profile["niche"]:
             st.info("先在「账号规范」填写账号定位，再开始生成。")
